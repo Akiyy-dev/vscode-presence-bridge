@@ -1,6 +1,6 @@
 # VSCodePresence
 
-VSCodePresence is a Visual Studio Code extension that collects editor state and exposes it over a local WebSocket server for external rich presence integrations.
+VSCodePresence is a Visual Studio Code extension that streams editor and workspace status over a local WebSocket server for Rich Presence integrations.
 
 ## Current capabilities
 
@@ -86,9 +86,9 @@ Then trigger file, cursor, save, Git, or debug changes in the Extension Developm
 
 The extension contributes these settings:
 
-- vscodpresence.enableWebSocket
-- vscodpresence.websocketPort
-- vscodpresence.selectedStatusItems
+- vscodepresence.enableWebSocket
+- vscodepresence.websocketPort
+- vscodepresence.selectedStatusItems
 
 ## Notes
 

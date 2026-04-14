@@ -1,9 +1,9 @@
 {
-  "name": "vscodpresence",
+  "name": "vscodepresence",
   "displayName": "VSCodePresence",
-  "description": "Collects VS Code state and exposes it through a local WebSocket server for external rich presence integrations.",
+  "description": "Stream VS Code editor and workspace status over a local WebSocket server for Rich Presence integrations.",
   "version": "0.0.1",
-  "publisher": "vscodpresence",
+  "publisher": "vscodepresence",
   "license": "MIT",
   "engines": {
     "vscode": "^1.85.0"
@@ -26,13 +26,13 @@
     "configuration": {
       "title": "VSCodePresence",
       "properties": {
-        "vscodpresence.enableWebSocket": {
+        "vscodepresence.enableWebSocket": {
           "type": "boolean",
           "default": true,
           "description": "Enable the local WebSocket server used to expose VS Code presence data.",
           "scope": "application"
         },
-        "vscodpresence.websocketPort": {
+        "vscodepresence.websocketPort": {
           "type": "number",
           "default": 31337,
           "minimum": 1,
@@ -40,7 +40,7 @@
           "description": "Port used by the local WebSocket server.",
           "scope": "application"
         },
-        "vscodpresence.selectedStatusItems": {
+        "vscodepresence.selectedStatusItems": {
           "type": "array",
           "default": [
             "currentFileName",

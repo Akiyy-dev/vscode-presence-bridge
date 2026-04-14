@@ -72,7 +72,7 @@ const gitRepositoryListeners = new Map();
 async function activate(context) {
     outputChannel = vscode.window.createOutputChannel('VSCodePresence');
     context.subscriptions.push(outputChannel);
-    const configuration = vscode.workspace.getConfiguration('vscodpresence');
+    const configuration = vscode.workspace.getConfiguration('vscodepresence');
     const port = normalizePort(configuration.get('websocketPort', DEFAULT_WEBSOCKET_PORT));
     const enableWebSocket = configuration.get('enableWebSocket', true);
     if (enableWebSocket) {
@@ -106,9 +106,9 @@ async function activate(context) {
     }), vscode.window.tabGroups.onDidChangeTabs(() => {
         scheduleStatusBroadcast();
     }), vscode.workspace.onDidChangeConfiguration((event) => {
-        const affectsSelection = event.affectsConfiguration('vscodpresence.selectedStatusItems');
-        const affectsServer = event.affectsConfiguration('vscodpresence.enableWebSocket') ||
-            event.affectsConfiguration('vscodpresence.websocketPort');
+        const affectsSelection = event.affectsConfiguration('vscodepresence.selectedStatusItems');
+        const affectsServer = event.affectsConfiguration('vscodepresence.enableWebSocket') ||
+            event.affectsConfiguration('vscodepresence.websocketPort');
         if (affectsServer) {
             restartWebSocketServerFromConfiguration();
         }
@@ -189,7 +189,7 @@ function stopWebSocketServer() {
     webSocketServer = undefined;
 }
 function restartWebSocketServerFromConfiguration() {
-    const configuration = vscode.workspace.getConfiguration('vscodpresence');
+    const configuration = vscode.workspace.getConfiguration('vscodepresence');
     const enableWebSocket = configuration.get('enableWebSocket', true);
     const port = normalizePort(configuration.get('websocketPort', DEFAULT_WEBSOCKET_PORT));
     if (!enableWebSocket) {
@@ -253,7 +253,7 @@ function filterStatusPayload(status, selectedItems) {
 }
 function getSelectedStatusItems() {
     const configuredItems = vscode.workspace
-        .getConfiguration('vscodpresence')
+        .getConfiguration('vscodepresence')
         .get('selectedStatusItems', ALL_STATUS_ITEMS);
     const validItems = configuredItems.filter(isStatusKey);
     return validItems.length > 0 ? validItems : ALL_STATUS_ITEMS;
