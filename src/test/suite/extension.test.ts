@@ -4,7 +4,7 @@ import * as extensionModule from '../../extension';
 
 suite('VSCodePresence', () => {
   test('extension activates', async () => {
-    const extension = vscode.extensions.getExtension('vscodpresence.vscodpresence');
+    const extension = vscode.extensions.getExtension('vscodepresence.vscodepresence');
 
     assert.ok(extension);
     await extension?.activate();
