@@ -9,7 +9,49 @@ permissions:
   contents: write
 
 jobs:
+  validate-release:
+    runs-on: ubuntu-latest
+
+    outputs:
+      is_valid: ${{ steps.validate.outputs.is_valid }}
+      version: ${{ steps.validate.outputs.version }}
+      vsix_name: ${{ steps.validate.outputs.vsix_name }}
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Validate release tag
+        id: validate
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          tag='${{ github.event.release.tag_name }}'
+          package_version="$(node -p "require('./package.json').version")"
+
+          if [[ ! "$tag" =~ ^v([0-9]+)\.([0-9]+)\.([0-9]+)$ ]]; then
+            echo "Release tag '$tag' does not match the required format v<major>.<minor>.<patch>."
+            echo "is_valid=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          version="${tag#v}"
+
+          if [[ "$version" != "$package_version" ]]; then
+            echo "Release tag version '$version' does not match package.json version '$package_version'."
+            echo "is_valid=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          echo "Validated release tag $tag for package version $package_version."
+          echo "is_valid=true" >> "$GITHUB_OUTPUT"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "vsix_name=vscodepresence-$tag.vsix" >> "$GITHUB_OUTPUT"
+
   build-and-upload:
+    needs: validate-release
+    if: needs.validate-release.outputs.is_valid == 'true'
     runs-on: ubuntu-latest
 
     steps:
@@ -32,9 +74,9 @@ jobs:
         run: xvfb-run -a npm test
 
       - name: Build VSIX
-        run: npm run package:vsix -- --out vscodepresence-${{ github.event.release.tag_name }}.vsix
+        run: npm run package:vsix -- --out ${{ needs.validate-release.outputs.vsix_name }}
 
       - name: Upload VSIX to release
         uses: softprops/action-gh-release@v2
         with:
-          files: vscodepresence-${{ github.event.release.tag_name }}.vsix
+          files: ${{ needs.validate-release.outputs.vsix_name }}
