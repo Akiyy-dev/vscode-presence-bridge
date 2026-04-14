@@ -108,15 +108,20 @@
   "scripts": {
     "compile": "tsc -p ./",
     "watch": "tsc -watch -p ./",
+    "pretest": "npm run compile",
+    "test": "node ./dist/test/runTest.js",
     "vscode:prepublish": "npm run compile"
   },
   "dependencies": {
     "ws": "^8.18.0"
   },
   "devDependencies": {
+    "@types/mocha": "^10.0.8",
     "@types/node": "^20.14.15",
     "@types/vscode": "^1.85.0",
     "@types/ws": "^8.5.13",
+    "@vscode/test-electron": "^2.4.1",
+    "mocha": "^10.7.3",
     "typescript": "^5.6.3"
   }
 }

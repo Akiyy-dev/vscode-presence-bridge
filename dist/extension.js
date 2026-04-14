@@ -33,6 +33,7 @@ var __importStar = (this && this.__importStar) || (function () {
     };
 })();
 Object.defineProperty(exports, "__esModule", { value: true });
+exports.internalApiForTesting = void 0;
 exports.activate = activate;
 exports.deactivate = deactivate;
 exports.getAllVSCodeStatus = getAllVSCodeStatus;
@@ -41,6 +42,8 @@ const vscode = __importStar(require("vscode"));
 const ws_1 = require("ws");
 const DEFAULT_WEBSOCKET_PORT = 31337;
 const EDIT_ACTIVITY_WINDOW_MS = 60_000;
+const STATUS_BROADCAST_DEBOUNCE_MS = 150;
+const MESSAGE_VERSION = 1;
 const ALL_STATUS_ITEMS = [
     'currentFileName',
     'currentFilePath',
@@ -64,6 +67,7 @@ let webSocketServer;
 let gitApi;
 let editingElapsedMs = 0;
 let lastEditTimestamp = 0;
+let pendingBroadcastTimer;
 const gitRepositoryListeners = new Map();
 async function activate(context) {
     outputChannel = vscode.window.createOutputChannel('VSCodePresence');
@@ -83,24 +87,24 @@ async function activate(context) {
         context.subscriptions.push(registerGitListeners(gitApi));
     }
     context.subscriptions.push(vscode.window.onDidChangeActiveTextEditor(() => {
-        void broadcastSelectedStatus();
+        scheduleStatusBroadcast();
     }), vscode.window.onDidChangeTextEditorSelection(() => {
-        void broadcastSelectedStatus();
+        scheduleStatusBroadcast();
     }), vscode.window.onDidChangeActiveColorTheme(() => {
-        void broadcastSelectedStatus();
+        scheduleStatusBroadcast();
     }), vscode.workspace.onDidChangeTextDocument((event) => {
         trackEditingActivity(event);
-        void broadcastSelectedStatus();
+        scheduleStatusBroadcast();
     }), vscode.workspace.onDidSaveTextDocument(() => {
-        void broadcastSelectedStatus();
+        scheduleStatusBroadcast();
     }), vscode.workspace.onDidChangeWorkspaceFolders(() => {
-        void broadcastSelectedStatus();
+        scheduleStatusBroadcast();
     }), vscode.debug.onDidStartDebugSession(() => {
-        void broadcastSelectedStatus();
+        scheduleStatusBroadcast(true);
     }), vscode.debug.onDidTerminateDebugSession(() => {
-        void broadcastSelectedStatus();
+        scheduleStatusBroadcast(true);
     }), vscode.window.tabGroups.onDidChangeTabs(() => {
-        void broadcastSelectedStatus();
+        scheduleStatusBroadcast();
     }), vscode.workspace.onDidChangeConfiguration((event) => {
         const affectsSelection = event.affectsConfiguration('vscodpresence.selectedStatusItems');
         const affectsServer = event.affectsConfiguration('vscodpresence.enableWebSocket') ||
@@ -109,16 +113,22 @@ async function activate(context) {
             restartWebSocketServerFromConfiguration();
         }
         if (affectsSelection || affectsServer) {
-            void broadcastSelectedStatus();
+            scheduleStatusBroadcast(true);
         }
     }));
     // Future collectors can be hooked here if richer state aggregation is added later.
-    void broadcastSelectedStatus();
+    scheduleStatusBroadcast(true);
 }
 function deactivate() {
+    clearPendingBroadcast();
     stopWebSocketServer();
     disposeGitRepositoryListeners();
 }
+exports.internalApiForTesting = {
+    createStatusMessage,
+    filterStatusPayload,
+    normalizePort
+};
 function getAllVSCodeStatus() {
     const editor = vscode.window.activeTextEditor;
     const document = editor?.document;
@@ -153,11 +163,10 @@ function startWebSocketServer(port) {
             const message = `VSCodePresence: WebSocket Server running on ws://127.0.0.1:${port}`;
             console.log(message);
             logInfo(message);
-            void broadcastSelectedStatus();
+            scheduleStatusBroadcast(true);
         });
         webSocketServer.on('connection', (socket) => {
-            const initialPayload = filterStatusPayload(getAllVSCodeStatus(), getSelectedStatusItems());
-            socket.send(JSON.stringify(initialPayload));
+            sendStatusToClient(socket);
         });
         webSocketServer.on('error', (error) => {
             logInfo(`VSCodePresence: WebSocket Server error: ${error.message}`);
@@ -169,6 +178,7 @@ function startWebSocketServer(port) {
     }
 }
 function stopWebSocketServer() {
+    clearPendingBroadcast();
     if (!webSocketServer) {
         return;
     }
@@ -189,17 +199,50 @@ function restartWebSocketServerFromConfiguration() {
     }
     startWebSocketServer(port);
 }
-async function broadcastSelectedStatus() {
+function scheduleStatusBroadcast(immediate = false) {
+    if (immediate) {
+        clearPendingBroadcast();
+        broadcastSelectedStatus();
+        return;
+    }
+    clearPendingBroadcast();
+    pendingBroadcastTimer = setTimeout(() => {
+        pendingBroadcastTimer = undefined;
+        broadcastSelectedStatus();
+    }, STATUS_BROADCAST_DEBOUNCE_MS);
+}
+function clearPendingBroadcast() {
+    if (!pendingBroadcastTimer) {
+        return;
+    }
+    clearTimeout(pendingBroadcastTimer);
+    pendingBroadcastTimer = undefined;
+}
+function sendStatusToClient(client) {
+    if (client.readyState !== ws_1.WebSocket.OPEN) {
+        return;
+    }
+    const message = createStatusMessage(getAllVSCodeStatus(), getSelectedStatusItems());
+    client.send(JSON.stringify(message));
+}
+function broadcastSelectedStatus() {
     if (!webSocketServer) {
         return;
     }
-    const payload = filterStatusPayload(getAllVSCodeStatus(), getSelectedStatusItems());
-    const message = JSON.stringify(payload);
+    const message = JSON.stringify(createStatusMessage(getAllVSCodeStatus(), getSelectedStatusItems()));
     for (const client of webSocketServer.clients) {
         if (client.readyState === ws_1.WebSocket.OPEN) {
             client.send(message);
         }
     }
+}
+function createStatusMessage(status, selectedItems) {
+    return {
+        type: 'status',
+        version: MESSAGE_VERSION,
+        timestamp: new Date().toISOString(),
+        payload: filterStatusPayload(status, selectedItems)
+    };
 }
 function filterStatusPayload(status, selectedItems) {
     const payload = {};
@@ -284,11 +327,11 @@ function registerGitListeners(api) {
     refreshGitRepositoryListeners(api);
     const openRepositoryDisposable = api.onDidOpenRepository(() => {
         refreshGitRepositoryListeners(api);
-        void broadcastSelectedStatus();
+        scheduleStatusBroadcast(true);
     });
     const closeRepositoryDisposable = api.onDidCloseRepository(() => {
         refreshGitRepositoryListeners(api);
-        void broadcastSelectedStatus();
+        scheduleStatusBroadcast(true);
     });
     return vscode.Disposable.from(openRepositoryDisposable, closeRepositoryDisposable, new vscode.Disposable(() => disposeGitRepositoryListeners()));
 }
@@ -300,7 +343,7 @@ function refreshGitRepositoryListeners(api) {
             continue;
         }
         const disposable = repository.state.onDidChange(() => {
-            void broadcastSelectedStatus();
+            scheduleStatusBroadcast(true);
         });
         gitRepositoryListeners.set(key, disposable);
     }

@@ -4,6 +4,8 @@ import { WebSocket, WebSocketServer } from 'ws';
 
 const DEFAULT_WEBSOCKET_PORT = 31337;
 const EDIT_ACTIVITY_WINDOW_MS = 60_000;
+const STATUS_BROADCAST_DEBOUNCE_MS = 150;
+const MESSAGE_VERSION = 1;
 
 type StatusKey = keyof VSCodeStatus;
 
@@ -48,6 +50,13 @@ interface VSCodeStatus {
   editingTimeInMinutes: number;
 }
 
+interface StatusUpdateMessage {
+  type: 'status';
+  version: typeof MESSAGE_VERSION;
+  timestamp: string;
+  payload: Partial<VSCodeStatus>;
+}
+
 interface GitExtension {
   readonly enabled: boolean;
   getAPI(version: 1): GitAPI;
@@ -78,6 +87,7 @@ let webSocketServer: WebSocketServer | undefined;
 let gitApi: GitAPI | undefined;
 let editingElapsedMs = 0;
 let lastEditTimestamp = 0;
+let pendingBroadcastTimer: NodeJS.Timeout | undefined;
 const gitRepositoryListeners = new Map<string, vscode.Disposable>();
 
 export async function activate(context: vscode.ExtensionContext): Promise<void> {
@@ -102,32 +112,32 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
 
   context.subscriptions.push(
     vscode.window.onDidChangeActiveTextEditor(() => {
-      void broadcastSelectedStatus();
+      scheduleStatusBroadcast();
     }),
     vscode.window.onDidChangeTextEditorSelection(() => {
-      void broadcastSelectedStatus();
+      scheduleStatusBroadcast();
     }),
     vscode.window.onDidChangeActiveColorTheme(() => {
-      void broadcastSelectedStatus();
+      scheduleStatusBroadcast();
     }),
     vscode.workspace.onDidChangeTextDocument((event) => {
       trackEditingActivity(event);
-      void broadcastSelectedStatus();
+      scheduleStatusBroadcast();
     }),
     vscode.workspace.onDidSaveTextDocument(() => {
-      void broadcastSelectedStatus();
+      scheduleStatusBroadcast();
     }),
     vscode.workspace.onDidChangeWorkspaceFolders(() => {
-      void broadcastSelectedStatus();
+      scheduleStatusBroadcast();
     }),
     vscode.debug.onDidStartDebugSession(() => {
-      void broadcastSelectedStatus();
+      scheduleStatusBroadcast(true);
     }),
     vscode.debug.onDidTerminateDebugSession(() => {
-      void broadcastSelectedStatus();
+      scheduleStatusBroadcast(true);
     }),
     vscode.window.tabGroups.onDidChangeTabs(() => {
-      void broadcastSelectedStatus();
+      scheduleStatusBroadcast();
     }),
     vscode.workspace.onDidChangeConfiguration((event) => {
       const affectsSelection = event.affectsConfiguration('vscodpresence.selectedStatusItems');
@@ -140,19 +150,26 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
       }
 
       if (affectsSelection || affectsServer) {
-        void broadcastSelectedStatus();
+        scheduleStatusBroadcast(true);
       }
     })
   );
 
   // Future collectors can be hooked here if richer state aggregation is added later.
-  void broadcastSelectedStatus();
+  scheduleStatusBroadcast(true);
 }
 
 export function deactivate(): void {
+  clearPendingBroadcast();
   stopWebSocketServer();
   disposeGitRepositoryListeners();
 }
+
+export const internalApiForTesting = {
+  createStatusMessage,
+  filterStatusPayload,
+  normalizePort
+};
 
 export function getAllVSCodeStatus(): VSCodeStatus {
   const editor = vscode.window.activeTextEditor;
@@ -192,12 +209,11 @@ function startWebSocketServer(port: number): void {
       const message = `VSCodePresence: WebSocket Server running on ws://127.0.0.1:${port}`;
       console.log(message);
       logInfo(message);
-      void broadcastSelectedStatus();
+      scheduleStatusBroadcast(true);
     });
 
     webSocketServer.on('connection', (socket: WebSocket) => {
-      const initialPayload = filterStatusPayload(getAllVSCodeStatus(), getSelectedStatusItems());
-      socket.send(JSON.stringify(initialPayload));
+      sendStatusToClient(socket);
     });
 
     webSocketServer.on('error', (error: Error) => {
@@ -210,6 +226,8 @@ function startWebSocketServer(port: number): void {
 }
 
 function stopWebSocketServer(): void {
+  clearPendingBroadcast();
+
   if (!webSocketServer) {
     return;
   }
@@ -236,19 +254,59 @@ function restartWebSocketServerFromConfiguration(): void {
   startWebSocketServer(port);
 }
 
-async function broadcastSelectedStatus(): Promise<void> {
+function scheduleStatusBroadcast(immediate = false): void {
+  if (immediate) {
+    clearPendingBroadcast();
+    broadcastSelectedStatus();
+    return;
+  }
+
+  clearPendingBroadcast();
+  pendingBroadcastTimer = setTimeout(() => {
+    pendingBroadcastTimer = undefined;
+    broadcastSelectedStatus();
+  }, STATUS_BROADCAST_DEBOUNCE_MS);
+}
+
+function clearPendingBroadcast(): void {
+  if (!pendingBroadcastTimer) {
+    return;
+  }
+
+  clearTimeout(pendingBroadcastTimer);
+  pendingBroadcastTimer = undefined;
+}
+
+function sendStatusToClient(client: WebSocket): void {
+  if (client.readyState !== WebSocket.OPEN) {
+    return;
+  }
+
+  const message = createStatusMessage(getAllVSCodeStatus(), getSelectedStatusItems());
+  client.send(JSON.stringify(message));
+}
+
+function broadcastSelectedStatus(): void {
   if (!webSocketServer) {
     return;
   }
 
-  const payload = filterStatusPayload(getAllVSCodeStatus(), getSelectedStatusItems());
-  const message = JSON.stringify(payload);
+  const message = JSON.stringify(createStatusMessage(getAllVSCodeStatus(), getSelectedStatusItems()));
 
   for (const client of webSocketServer.clients) {
     if (client.readyState === WebSocket.OPEN) {
       client.send(message);
     }
   }
+}
+
+function createStatusMessage(status: VSCodeStatus, selectedItems: StatusKey[]): StatusUpdateMessage {
+  return {
+    type: 'status',
+    version: MESSAGE_VERSION,
+    timestamp: new Date().toISOString(),
+    payload: filterStatusPayload(status, selectedItems)
+  };
 }
 
 function filterStatusPayload(status: VSCodeStatus, selectedItems: StatusKey[]): Partial<VSCodeStatus> {
@@ -360,12 +418,12 @@ function registerGitListeners(api: GitAPI): vscode.Disposable {
 
   const openRepositoryDisposable = api.onDidOpenRepository(() => {
     refreshGitRepositoryListeners(api);
-    void broadcastSelectedStatus();
+    scheduleStatusBroadcast(true);
   });
 
   const closeRepositoryDisposable = api.onDidCloseRepository(() => {
     refreshGitRepositoryListeners(api);
-    void broadcastSelectedStatus();
+    scheduleStatusBroadcast(true);
   });
 
   return vscode.Disposable.from(
@@ -385,7 +443,7 @@ function refreshGitRepositoryListeners(api: GitAPI): void {
     }
 
     const disposable = repository.state.onDidChange(() => {
-      void broadcastSelectedStatus();
+      scheduleStatusBroadcast(true);
     });
 
     gitRepositoryListeners.set(key, disposable);
